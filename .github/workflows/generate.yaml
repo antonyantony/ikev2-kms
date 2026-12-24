@@ -12,15 +12,20 @@ on:
       - .gitignore
       - mk/README.org
 
+# One run per branch at a time, so overlapping pushes don't deploy at once.
+concurrency:
+  group: pages-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   build:
     name: "Update Editor's Copy"
     runs-on: ubuntu-latest
     permissions:
-      contents: write
+      contents: read
 
     steps:
-    - uses: actions/checkout@v5
+    - uses: actions/checkout@v7
 
     - name: Set up build environment
       run: |
@@ -50,14 +55,22 @@ jobs:
     - name: "Convert README.org to index.html : optional step"
       run: pandoc README.org -o deploy/index.html
 
-    - name: Replace hostname with this repo hostname
+    - name: Point README links at this repo's Pages site
       run: |
-        USERNAME=$(echo $GITHUB_REPOSITORY | cut -d'/' -f1)
-        REPO_NAME=$(echo $GITHUB_REPOSITORY | cut -d'/' -f2)
-        sed -i "s|AntonyAntony.github.io/ikev2-kms|$USERNAME.github.io/$REPO_NAME/|g" deploy/index.html || true
+        USERNAME=${GITHUB_REPOSITORY%%/*}
+        REPO_NAME=${GITHUB_REPOSITORY##*/}
+        # Rewrite links to a draft built here; links to other drafts are left alone.
+        for f in deploy/draft-*-latest.*; do
+          b=$(basename "$f")
+          # Placeholder DRAFT_NAME -> real draft name (no-op once README has it)
+          sed -i "s#DRAFT_NAME#${b%-latest.*}#g" deploy/index.html
+          sed -i -E "s#https://[^/]+\.github\.io/[^/]+/$b#https://$USERNAME.github.io/$REPO_NAME/$b#g" deploy/index.html
+          # Older READMEs link to the gh-pages branch, which is no longer updated
+          sed -i -E "s#https://raw\.githubusercontent\.com/[^/]+/[^/]+/refs/heads/gh-pages/$b#https://$USERNAME.github.io/$REPO_NAME/$b#g" deploy/index.html
+        done
 
     - name: "Archive Built Drafts : Optional step"
-      uses: actions/upload-artifact@v4
+      uses: actions/upload-artifact@v7
       with:
         path: |
           deploy/draft-*latest*.html
@@ -72,13 +85,25 @@ jobs:
         echo "Contents of the deploy directory:"
         ls -l deploy
 
-    - name: Deploy to GitHub Pages
+    - name: Upload Pages artifact
       if: github.event_name == 'push'
-      uses: peaceiris/actions-gh-pages@v4
+      uses: actions/upload-pages-artifact@v5
       with:
-        github_token: ${{ secrets.GITHUB_TOKEN }}
-        publish_dir: deploy
-        publish_branch: gh-pages
-        keep_files: true
-        cname: ''
-        allow_empty_commit: false
+        path: deploy
+
+  deploy:
+    name: "Deploy to GitHub Pages"
+    # Needs Settings -> Pages -> Source set to "GitHub Actions"
+    needs: build
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+    - name: Deploy to GitHub Pages
+      id: deployment
+      uses: actions/deploy-pages@v5
